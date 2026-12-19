@@ -2,11 +2,16 @@
 Static website generator for displaying curated papers
 """
 import json
+from urllib.parse import quote
+from xml.etree import ElementTree as ET
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict
 from jinja2 import Template
 import config
+
+
+SITE = "https://arxiv-health.org"
 
 
 class WebsiteGenerator:
@@ -49,10 +54,29 @@ class WebsiteGenerator:
 
         # Generate search index
         self._generate_search_index(papers)
+        self.generate_discovery_files()
 
         print(f"Website generated at: {self.output_dir}")
         print(f"  - Index: {self.output_dir / 'index.html'}")
         print(f"  - {len(papers)} paper pages")
+
+    def generate_discovery_files(self) -> None:
+        """List published HTML, including archived papers outside the current feed."""
+        index = self.output_dir / "index.html"
+        if not index.is_file():
+            raise FileNotFoundError(index)
+        pages = [index, self.output_dir / "about.html"]
+        pages.extend(sorted((self.output_dir / "papers").glob("*.html")))
+        root = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
+        for page in pages:
+            if page.is_file():
+                path = "" if page == index else page.relative_to(self.output_dir).as_posix()
+                ET.SubElement(ET.SubElement(root, "url"), "loc").text = f"{SITE}/{quote(path)}"
+        ET.indent(root)
+        ET.ElementTree(root).write(self.output_dir / "sitemap.xml", encoding="utf-8", xml_declaration=True)
+        (self.output_dir / "robots.txt").write_text(
+            f"User-agent: *\nAllow: /\n\nSitemap: {SITE}/sitemap.xml\n", encoding="utf-8"
+        )
 
     def _generate_index_page(self, papers: List[Dict], stats: Dict):
         """Generate main index page"""
@@ -65,6 +89,7 @@ class WebsiteGenerator:
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <link rel="canonical" href="{{ canonical }}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ site_title }}</title>
     <meta name="description" content="{{ site_description }}">
@@ -75,13 +100,11 @@ class WebsiteGenerator:
     <meta property="og:type" content="website">
     <meta property="og:title" content="{{ site_title }}">
     <meta property="og:description" content="{{ site_description }}">
-    <meta property="og:url" content="https://arxiv-health.org">
+    <meta property="og:url" content="{{ canonical }}">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:site" content="{{ twitter_handle }}">
 
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
-    <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png">
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png">
@@ -257,6 +280,7 @@ class WebsiteGenerator:
         weekly_domain_summary = format_domain_summary(weekly_stats['top_domains'])
 
         html = template.render(
+            canonical=f"{SITE}/",
             site_title=config.SITE_TITLE,
             site_description=config.SITE_DESCRIPTION,
             tagline=config.SITE_DESCRIPTION,
@@ -279,12 +303,11 @@ class WebsiteGenerator:
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <link rel="canonical" href="{{ canonical }}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ paper.title }} - {{ site_title }}</title>
     <meta name="description" content="{{ paper.summary[:160] }}">
     <link rel="icon" type="image/svg+xml" href="../favicon.svg">
-    <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
-    <link rel="icon" type="image/png" sizes="16x16" href="../favicon-16x16.png">
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png">
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png">
@@ -430,12 +453,13 @@ class WebsiteGenerator:
 </html>
 """)
 
+        filename = f"{paper['arxiv_id'].replace('/', '_')}.html"
         html = template.render(
+            canonical=f"{SITE}/papers/{quote(filename)}",
             paper=paper,
             site_title=config.SITE_TITLE
         )
 
-        filename = f"{paper['arxiv_id'].replace('/', '_')}.html"
         (self.output_dir / "papers" / filename).write_text(html, encoding='utf-8')
 
     def _generate_domain_pages(self, papers: List[Dict], stats: Dict):
